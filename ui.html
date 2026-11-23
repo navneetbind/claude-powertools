@@ -168,6 +168,13 @@ table.conn tr:hover td{background:var(--card)}
 .plan div{padding:6px 10px;border-bottom:1px solid var(--line);font-size:13px;display:flex;gap:8px}
 .plan div:last-child{border-bottom:0}
 .badge{font-size:10px;text-transform:uppercase;letter-spacing:.05em;padding:1px 5px;border-radius:4px;border:1px solid var(--warn);color:var(--warn);flex:0 0 auto}
+.badge.nest{border-color:var(--acc);color:var(--acc);margin-left:6px;vertical-align:1px}
+.under{color:var(--dim);font-size:12px;margin-top:2px}
+label.ck[hidden]{display:none}
+.fold{display:inline-block;width:16px;margin-left:-4px;color:var(--dim);cursor:pointer;user-select:none}
+.fold:hover{color:var(--acc)}
+.fold.none{cursor:default;visibility:hidden}
+tr.kid .ttl{font-weight:500}
 .arrow{display:flex;gap:8px;align-items:center;font-size:13px;flex-wrap:wrap}
 .pill{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:3px 10px;font-size:12px}
 .foot{padding:12px 14px;border-top:1px solid var(--line);display:flex;gap:10px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
@@ -221,6 +228,8 @@ table.conn tr:hover td{background:var(--card)}
       <div class="radio on" data-mode="copy"><strong>Copy</strong><small>keep in both accounts</small></div>
       <div class="radio" data-mode="move"><strong>Move</strong><small>remove from source</small></div>
     </div>
+    <label class="ck" id="mnestedwrap" hidden style="color:var(--fg);margin-bottom:6px">
+      <input type="checkbox" id="mnested" checked> <span id="mnestedtxt"></span></label>
     <div id="mplan"></div>
   </div>
   <div class="foot"><span class="grow" id="mnote"></span>
@@ -347,6 +356,7 @@ const when=ms=>ms?new Date(ms).toLocaleDateString('en-CA'):'—';
 const short=u=>u?u.slice(0,8):'';
 let scope=null,rows=[],sel=new Set(),tree=[],matched=0,lastAnchor=null;
 let cur=null,msgs=[],chatFiles=[],shown=0,mode='copy',lastMove=null,moveWarned=false,vis=[],matches=[],curMatch=-1;
+let withNested=true,folded=new Set(),shownRows=[];
 
 /* ---------- sidebar ---------- */
 function bucketName(b){return b.label||('Unknown account '+short(b.account))}
@@ -390,12 +400,23 @@ function drawRows(){
   const el=$('list');
   if(!rows.length){el.innerHTML='<div class="empty">No chats match.</div>';return}
   const allOn=rows.length&&rows.every(r=>sel.has(r.reg_path));
+  // rows arrive tree-ordered (parent first, nested chats right after it);
+  // a folded parent hides everything below it
+  const gone=new Set();
+  shownRows=rows.filter(r=>{
+    if(r.up&&(folded.has(r.up)||gone.has(r.up))){gone.add(r.reg_path);return false}
+    return true;
+  });
+  const anyTree=rows.some(r=>r.kids_here);
   el.innerHTML=`<table><thead><tr>
     <th class="cbx"><input type="checkbox" id="all" ${allOn?'checked':''}></th>
     <th>Title</th><th>Account</th><th>Project</th><th>Date</th><th class="n">Msgs</th><th title="Models this chat actually ran on, by output. The app's own setting is shown faded when nothing has run yet.">Ran on</th></tr></thead><tbody>`+
-  rows.map((r,i)=>`<tr class="${sel.has(r.reg_path)?'sel':''}" data-i="${i}">
+  shownRows.map((r,i)=>`<tr class="${sel.has(r.reg_path)?'sel':''}${r.depth?' kid':''}" data-i="${i}">
     <td class="cbx"><input type="checkbox" ${sel.has(r.reg_path)?'checked':''}></td>
-    <td class="ttl">${esc(r.title)}
+    <td class="ttl" style="${r.depth?`padding-left:${10+r.depth*22}px`:''}">${anyTree?(r.kids_here
+        ?`<span class="fold" data-f="${esc(r.reg_path)}" title="${folded.has(r.reg_path)?'Show':'Hide'} the chats nested under this one">${folded.has(r.reg_path)?'▸':'▾'}</span>`
+        :'<span class="fold none">▾</span>'):''}${esc(r.title)}${r.nested?`<span class="badge nest" title="${r.nested} fork(s) or side chat(s) sit under this chat in the app. Transfer brings them along.">${r.nested} nested</span>`:''}
+      ${r.parent_title&&!r.up?`<div class="under" title="${r.parent_here?'':'Its parent chat is not in this account'}">↳ nested in: ${esc(r.parent_title)}${r.parent_here?'':' (not in this account)'}</div>`:''}
       ${(r.snippets&&r.snippets.length)?`<div class="snip">${r.snippets.map(x=>
         esc(x).replace(/&lt;&lt;/g,'<b>').replace(/&gt;&gt;/g,'</b>')).join(' ')}</div>`:''}</td>
     <td class="meta">${esc(r.label||short(r.account))}</td>
@@ -411,19 +432,24 @@ function drawRows(){
     drawRows();drawBar();
   };
   el.querySelectorAll('tbody tr').forEach(tr=>{
-    const i=+tr.dataset.i,r=rows[i];
+    const i=+tr.dataset.i,r=shownRows[i];
     tr.querySelector('input').onclick=e=>{
       e.stopPropagation();
       if(e.shiftKey&&lastAnchor!==null){
         const [a,b]=[Math.min(lastAnchor,i),Math.max(lastAnchor,i)];
         const on=!sel.has(r.reg_path);
-        for(let k=a;k<=b;k++)on?sel.add(rows[k].reg_path):sel.delete(rows[k].reg_path);
+        for(let k=a;k<=b&&k<shownRows.length;k++)on?sel.add(shownRows[k].reg_path):sel.delete(shownRows[k].reg_path);
       } else {
         sel.has(r.reg_path)?sel.delete(r.reg_path):sel.add(r.reg_path);
       }
       lastAnchor=i;drawRows();drawBar();
     };
-    tr.querySelector('.ttl').onclick=()=>openChat(r);
+    tr.querySelector('.ttl').onclick=e=>{
+      const f=e.target.dataset&&e.target.dataset.f;
+      if(f){folded.has(f)?folded.delete(f):folded.add(f);lastAnchor=null;drawRows();return}
+      if(e.target.classList.contains('fold'))return;
+      openChat(r);
+    };
   });
 }
 
@@ -689,14 +715,19 @@ async function openMove(){
   $('ovmove').classList.add('on');
   $('mplan').innerHTML='<div class="empty">checking…</div>';
   const p=await api('/api/move',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({ids:[...sel],dest:$('dest').value,mode,dry:true})});
+    body:JSON.stringify({ids:[...sel],dest:$('dest').value,mode,nested:withNested,dry:true})});
   const ow=p.steps.filter(s=>s.overwrite).length;
   moveWarned=!!(p.warnings&&p.warnings.length);
+  const nc=p.nested_count||0;
+  $('mnestedwrap').hidden=!nc;$('mnested').checked=withNested;
+  if(nc&&withNested)$('mroute').textContent=`${sel.size} chat(s) + ${nc} nested  →  ${bucketName(d)} · ${d.instance}`;
+  $('mnestedtxt').textContent=`Bring the ${nc} nested chat${nc>1?'s':''} (forks and side chats) along`;
   $('mplan').innerHTML=(moveWarned?p.warnings.map(w=>`<div class="warn">${esc(w)}</div>`).join(''):'')+(p.steps.length?
-    `<div class="plan">`+p.steps.map(s=>`<div>${s.overwrite?'<span class="badge">overwrites</span>':''}<span>${esc(s.title)}</span></div>`).join('')+`</div>`
+    `<div class="plan">`+p.steps.map(s=>`<div style="padding-left:${10+(s.depth||0)*18}px">${s.overwrite?'<span class="badge">overwrites</span>':''}<span>${s.depth?'↳ ':''}${esc(s.title)}</span></div>`).join('')+`</div>`
     :'<div class="warn">Nothing to transfer.</div>')+
     (p.skipped.length?`<div class="dmeta">${p.skipped.length} skipped (already there or missing)</div>`:'');
   $('mnote').innerHTML=(ow?`<strong>${ow} will overwrite a chat already there.</strong> `:'')+
+    (nc&&!withNested?`<strong>${nc} nested chat${nc>1?'s stay':' stays'} behind without ${nc>1?'their':'its'} parent.</strong> `:'')+
     (mode==='move'?'Originals leave the source account. ':'')+
     'A copy of both sides is saved first. To reverse it, press <strong>Undo last move</strong> '+
     'at the top of the window (or run <code>powertools undo</code>). Only the most recent transfer '+
@@ -708,7 +739,7 @@ async function runMove(){
   $('mgo').disabled=true;$('mgo').textContent='Working…';
   const dest=$('dest').value, destInst=(dest||'').split('/')[0];
   const r=await api('/api/move',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({ids:[...sel],dest,mode,dry:false,force:moveWarned})});
+    body:JSON.stringify({ids:[...sel],dest,mode,nested:withNested,dry:false,force:moveWarned})});
   lastMove=r;$('ovmove').classList.remove('on');sel.clear();
   toast(`${r.moved} chat(s) transferred. Backup: ${r.backup}`);
   if(r.moved) await offerRestart(destInst);
@@ -723,6 +754,7 @@ $('clr').onclick=()=>{sel.clear();drawRows();drawBar()};
 $('transfer').onclick=openMove;
 $('mcancel').onclick=()=>$('ovmove').classList.remove('on');
 $('mgo').onclick=runMove;
+$('mnested').onchange=e=>{withNested=e.target.checked;openMove()};
 document.querySelectorAll('.radio').forEach(n=>n.onclick=()=>{
   document.querySelectorAll('.radio').forEach(x=>x.classList.remove('on'));
   n.classList.add('on');mode=n.dataset.mode;openMove();

@@ -305,6 +305,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   turns INTEGER, transcript TEXT, tbytes INTEGER, msgs INTEGER,
   email TEXT, reg_mtime REAL
 );
+-- kept apart from sessions so an older powertools sharing this file still works
+CREATE TABLE IF NOT EXISTS nesting (reg_path TEXT PRIMARY KEY, parent TEXT, mtime REAL);
 CREATE INDEX IF NOT EXISTS s_bucket ON sessions(bucket);
 CREATE INDEX IF NOT EXISTS s_act ON sessions(activity DESC);
 CREATE TABLE IF NOT EXISTS fts_state (cli_id TEXT PRIMARY KEY, mtime REAL);
@@ -328,6 +330,15 @@ def connect() -> sqlite3.Connection:
     return c
 
 
+def chat_parent(d: dict) -> str | None:
+    """The chat this one sits under in the app's sidebar (a fork, or a side
+    session started from it), as its local_ session id. None at top level."""
+    sf = d.get("spawnedFrom")
+    if isinstance(sf, dict) and sf.get("sessionId"):
+        return sf["sessionId"]
+    return d.get("forkedFromSessionId") or None
+
+
 def build_index(fts: bool = False, progress=None) -> dict:
     c = connect()
     seen: list[str] = []
@@ -339,12 +350,20 @@ def build_index(fts: bool = False, progress=None) -> dict:
             row = c.execute(
                 "SELECT reg_mtime FROM sessions WHERE reg_path=?", (f,)
             ).fetchone()
-            if row and abs(row["reg_mtime"] - mt) < 0.001:
+            nest = c.execute(
+                "SELECT mtime FROM nesting WHERE reg_path=?", (f,)
+            ).fetchone()
+            fresh = bool(row) and abs(row["reg_mtime"] - mt) < 0.001
+            if fresh and nest and abs(nest["mtime"] - mt) < 0.001:
                 continue
             try:
                 with open(f) as fh:
                     d = json.load(fh)
             except Exception:
+                continue
+            c.execute("INSERT OR REPLACE INTO nesting VALUES (?,?,?)",
+                      (f, chat_parent(d), mt))
+            if fresh:
                 continue
             cli = d.get("cliSessionId") or ""
             tp = transcript_for(cli)
@@ -372,6 +391,7 @@ def build_index(fts: bool = False, progress=None) -> dict:
     if seen:
         q = ",".join("?" * len(seen))
         c.execute(f"DELETE FROM sessions WHERE reg_path NOT IN ({q})", seen)
+        c.execute(f"DELETE FROM nesting WHERE reg_path NOT IN ({q})", seen)
     c.commit()
 
     indexed = 0
@@ -442,13 +462,98 @@ def query(scope=None, q=None, fts=False, archived=False, limit=300, offset=0):
         else:
             where.append("(title LIKE ? OR cwd LIKE ?)")
             args += [f"%{q}%", f"%{q}%"]
-    sql = "SELECT * FROM sessions"
+    sql = ("SELECT sessions.*, nesting.parent AS parent FROM sessions "
+           "LEFT JOIN nesting ON nesting.reg_path = sessions.reg_path")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY activity DESC LIMIT ? OFFSET ?"
     rows = [dict(r) for r in c.execute(sql, args + [limit, offset])]
+    nm = nested_map(c)
     c.close()
+    for r in rows:
+        r["nested"] = len(nested_under(r["reg_path"], nm))
+        r["parent_title"], r["parent_here"] = None, False
+        if r.get("parent"):
+            here = nm["byid"].get((r["bucket"], r["parent"]))
+            if here:
+                r["parent_title"], r["parent_here"] = nm["info"][here]["title"], True
+            else:
+                r["parent_title"] = nm["anytitle"].get(r["parent"])
     return rows
+
+
+def tree_order(rows: list[dict]) -> list[dict]:
+    """Put each chat right under the chat it is nested in, the way the app's
+    sidebar does, when both are in the list. A whole tree sits where its most
+    recent chat would; inside it, the list's own order is kept. Adds depth, up
+    (the parent row's reg_path) and kids_here (rows directly under it here)."""
+    at = {(r["bucket"], r["session_id"]): r for r in rows if r.get("session_id")}
+    byp = {r["reg_path"]: r for r in rows}
+    kids: dict[str, list] = {}
+    for r in rows:
+        r["depth"], r["up"], r["kids_here"] = 0, None, 0
+        p = at.get((r["bucket"], r.get("parent"))) if r.get("parent") else None
+        if p is not None and p is not r:
+            r["up"] = p["reg_path"]
+            kids.setdefault(p["reg_path"], []).append(r)
+    out, done = [], set()
+    for r in rows:
+        top, chain = r, set()
+        while top["up"] and top["reg_path"] not in chain:
+            chain.add(top["reg_path"])
+            top = byp[top["up"]]
+        if top["reg_path"] in done:
+            continue
+        top["up"] = None  # only matters for a loop, which then starts here
+        stack, tree = [(top, 0)], []
+        while stack:
+            n, d = stack.pop()
+            if n["reg_path"] in done:
+                continue
+            done.add(n["reg_path"])
+            n["depth"] = d
+            tree.append(n)
+            stack.extend((k, d + 1) for k in reversed(kids.get(n["reg_path"], [])))
+        for n in tree:
+            n["kids_here"] = len(kids.get(n["reg_path"], []))
+        out.extend(tree)
+    return out
+
+
+def nested_map(c) -> dict:
+    """Who sits under whom. A chat copied into two accounts has a registration
+    in each, so nesting is only followed inside one account folder."""
+    kids, info, byid, anytitle = {}, {}, {}, {}
+    for r in c.execute(
+        "SELECT s.reg_path, s.bucket, s.session_id, n.parent, s.title, s.created "
+        "FROM sessions s LEFT JOIN nesting n ON n.reg_path = s.reg_path"
+    ):
+        info[r["reg_path"]] = r
+        if r["session_id"]:
+            byid[(r["bucket"], r["session_id"])] = r["reg_path"]
+            anytitle.setdefault(r["session_id"], r["title"])
+        if r["parent"]:
+            kids.setdefault((r["bucket"], r["parent"]), []).append(r["reg_path"])
+    return {"kids": kids, "info": info, "byid": byid, "anytitle": anytitle}
+
+
+def nested_under(reg_path: str, nm: dict) -> list[tuple[str, int]]:
+    """Every chat nested below this one, depth-first in the order they were
+    started, with its depth (1 = directly under it)."""
+    out, seen = [], {reg_path}
+    stack = [(reg_path, 0)]
+    while stack:
+        p, depth = stack.pop()
+        r = nm["info"].get(p)
+        if not r or not r["session_id"]:
+            continue
+        ks = [k for k in nm["kids"].get((r["bucket"], r["session_id"]), []) if k not in seen]
+        ks.sort(key=lambda k: nm["info"][k]["created"] or 0)
+        seen.update(ks)
+        if p != reg_path:
+            out.append((p, depth))
+        stack.extend((k, depth + 1) for k in reversed(ks))
+    return out
 
 
 
@@ -2854,11 +2959,38 @@ def move_warnings(dest: dict) -> list[str]:
     return out
 
 
-def plan_move(reg_paths: list[str], dest_key: str, mode: str) -> dict:
+def with_nested(reg_paths: list[str]) -> tuple[list[tuple[str, int]], int]:
+    """The picked chats with everything nested under them right after each one,
+    as (path, depth). Also returns how many nested chats that adds."""
+    c = connect()
+    nm = nested_map(c)
+    c.close()
+    picked = list(dict.fromkeys(reg_paths))
+    under = {p: nested_under(p, nm) for p in picked}
+    # a chat that is both picked and nested under another picked chat is shown
+    # once, in its place in the tree
+    inside = {k for p in picked for k, _ in under[p]}
+    out, seen = [], set()
+    for p in picked:
+        if p in inside or p in seen:
+            continue
+        for q, d in [(p, 0)] + under[p]:
+            if q not in seen:
+                seen.add(q)
+                out.append((q, d))
+    added = len([q for q, _ in out if q not in set(picked)])
+    return out, added
+
+
+def plan_move(reg_paths: list[str], dest_key: str, mode: str, nested: bool = False) -> dict:
     dests = {b["key"]: b for b in named_buckets()}
     if dest_key not in dests:
         raise ValueError(f"unknown destination {dest_key}")
     dest = dests[dest_key]
+    tree, nested_count = with_nested(reg_paths)
+    depth = dict(tree)
+    if nested:
+        reg_paths = [p for p, _ in tree]
     steps, skipped = [], []
     for p in reg_paths:
         if not os.path.exists(p):
@@ -2880,10 +3012,12 @@ def plan_move(reg_paths: list[str], dest_key: str, mode: str) -> dict:
                 "dst": target,
                 "title": title,
                 "overwrite": os.path.exists(target),
+                "depth": depth.get(p, 0) if nested else 0,
             }
         )
     return {"dest": dest, "mode": mode, "steps": steps, "skipped": skipped,
-            "warnings": move_warnings(dest)}
+            "warnings": move_warnings(dest), "nested": nested,
+            "nested_count": nested_count}
 
 
 def apply_move(plan: dict) -> dict:
@@ -3117,7 +3251,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             if qs.get("idsonly", ["0"])[0] == "1":
                 return self._ok({"ids": [r["reg_path"] for r in hits]})
-            rows = hits[: int(qs.get("limit", ["400"])[0])]
+            rows = tree_order(hits)[: int(qs.get("limit", ["400"])[0])]
             snips = {}
             if qs.get("fts", ["0"])[0] == "1" and qs.get("q", [""])[0]:
                 snips = search_snippets(qs["q"][0], [r["cli_id"] for r in rows])
@@ -3293,16 +3427,20 @@ class Handler(BaseHTTPRequestHandler):
             )
             return self._ok(export_many(picked, out))
         if u.path == "/api/move":
-            plan = plan_move(payload["ids"], payload["dest"], payload["mode"])
+            plan = plan_move(payload["ids"], payload["dest"], payload["mode"],
+                             nested=bool(payload.get("nested")))
             if payload.get("dry"):
                 return self._ok(
                     {
                         "steps": [
-                            {"title": s["title"], "overwrite": s["overwrite"]}
+                            {"title": s["title"], "overwrite": s["overwrite"],
+                             "depth": s["depth"]}
                             for s in plan["steps"]
                         ],
                         "skipped": plan["skipped"],
                         "warnings": plan["warnings"],
+                        "nested": plan["nested"],
+                        "nested_count": plan["nested_count"],
                     }
                 )
             if plan["warnings"] and not payload.get("force"):
@@ -3443,6 +3581,8 @@ def main():
     m.add_argument("--mode", choices=["copy", "move"], default="copy")
     m.add_argument("--yes", action="store_true", help="skip the dry run")
     m.add_argument("--force", action="store_true", help="transfer despite account warnings")
+    m.add_argument("--no-nested", action="store_true",
+                   help="leave forks and side chats nested under a picked chat behind")
 
     sub.add_parser("undo", help="reverse the last move")
     sub.add_parser("version", help="this version, and whether a newer one is out")
@@ -3547,10 +3687,15 @@ def main():
             rows = [r for r in rows if a.match.lower() in (r["title"] or "").lower()]
         if not rows:
             return print("no chats matched")
-        plan = plan_move([r["reg_path"] for r in rows], a.dst, a.mode)
+        plan = plan_move([r["reg_path"] for r in rows], a.dst, a.mode,
+                         nested=not a.no_nested)
         print(f"{a.mode} {len(plan['steps'])} chat(s) → {a.dst}")
+        if plan["nested_count"]:
+            print(f"   {plan['nested_count']} nested chat(s) "
+                  + ("included" if plan["nested"] else "left behind (--no-nested)"))
         for s2 in plan["steps"][:40]:
-            print("   " + ("! overwrite  " if s2["overwrite"] else "  ") + s2["title"][:66])
+            print("   " + ("! overwrite  " if s2["overwrite"] else "  ")
+                  + "    " * s2["depth"] + ("↳ " if s2["depth"] else "") + s2["title"][:66])
         for s2 in plan["skipped"]:
             print("   skip: " + s2["why"])
         for w in plan["warnings"]:
