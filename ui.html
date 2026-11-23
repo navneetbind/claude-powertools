@@ -356,7 +356,9 @@ const when=ms=>ms?new Date(ms).toLocaleDateString('en-CA'):'—';
 const short=u=>u?u.slice(0,8):'';
 let scope=null,rows=[],sel=new Set(),tree=[],matched=0,lastAnchor=null;
 let cur=null,msgs=[],chatFiles=[],shown=0,mode='copy',lastMove=null,moveWarned=false,vis=[],matches=[],curMatch=-1;
-let withNested=true,folded=new Set(),shownRows=[];
+let withNested=false,folded=new Set(),shownRows=[];
+// a chat and everything nested under it: ticking one ticks them all
+const family=r=>[r.reg_path,...(r.nested_ids||[])];
 
 /* ---------- sidebar ---------- */
 function bucketName(b){return b.label||('Unknown account '+short(b.account))}
@@ -427,8 +429,8 @@ function drawRows(){
         ? r.used.slice(0,2).map(u=>`<span title="${esc(shortModel(u.model))}: ${kfmt(u.output)} out, ${u.requests} replies">${esc(shortModel(u.model))}</span>`).join(' · ')+(r.used.length>2?` +${r.used.length-2}`:'')
         : `<span style="opacity:.45" title="set in the app, nothing has run yet">${esc((r.model||'').replace('claude-',''))}</span>`}</td></tr>`).join('')+'</tbody></table>';
   $('all').onclick=e=>{
-    if(e.target.checked)rows.forEach(r=>sel.add(r.reg_path));
-    else rows.forEach(r=>sel.delete(r.reg_path));
+    if(e.target.checked)rows.forEach(r=>family(r).forEach(p=>sel.add(p)));
+    else rows.forEach(r=>family(r).forEach(p=>sel.delete(p)));
     drawRows();drawBar();
   };
   el.querySelectorAll('tbody tr').forEach(tr=>{
@@ -438,9 +440,10 @@ function drawRows(){
       if(e.shiftKey&&lastAnchor!==null){
         const [a,b]=[Math.min(lastAnchor,i),Math.max(lastAnchor,i)];
         const on=!sel.has(r.reg_path);
-        for(let k=a;k<=b&&k<shownRows.length;k++)on?sel.add(shownRows[k].reg_path):sel.delete(shownRows[k].reg_path);
+        for(let k=a;k<=b&&k<shownRows.length;k++)family(shownRows[k]).forEach(p=>on?sel.add(p):sel.delete(p));
       } else {
-        sel.has(r.reg_path)?sel.delete(r.reg_path):sel.add(r.reg_path);
+        const on=!sel.has(r.reg_path);
+        family(r).forEach(p=>on?sel.add(p):sel.delete(p));
       }
       lastAnchor=i;drawRows();drawBar();
     };
@@ -721,7 +724,7 @@ async function openMove(){
   const nc=p.nested_count||0;
   $('mnestedwrap').hidden=!nc;$('mnested').checked=withNested;
   if(nc&&withNested)$('mroute').textContent=`${sel.size} chat(s) + ${nc} nested  →  ${bucketName(d)} · ${d.instance}`;
-  $('mnestedtxt').textContent=`Bring the ${nc} nested chat${nc>1?'s':''} (forks and side chats) along`;
+  $('mnestedtxt').textContent=`Also bring the ${nc} nested chat${nc>1?'s':''} you did not tick (forks and side chats)`;
   $('mplan').innerHTML=(moveWarned?p.warnings.map(w=>`<div class="warn">${esc(w)}</div>`).join(''):'')+(p.steps.length?
     `<div class="plan">`+p.steps.map(s=>`<div style="padding-left:${10+(s.depth||0)*18}px">${s.overwrite?'<span class="badge">overwrites</span>':''}<span>${s.depth?'↳ ':''}${esc(s.title)}</span></div>`).join('')+`</div>`
     :'<div class="warn">Nothing to transfer.</div>')+
@@ -751,7 +754,7 @@ function toast(m){$('tmsg').textContent=m;$('toast').classList.add('on')}
 $('q').oninput=()=>{clearTimeout(window._t);window._t=setTimeout(load,220)};
 $('fts').onchange=load;$('arc').onchange=load;
 $('clr').onclick=()=>{sel.clear();drawRows();drawBar()};
-$('transfer').onclick=openMove;
+$('transfer').onclick=()=>{withNested=false;openMove()};
 $('mcancel').onclick=()=>$('ovmove').classList.remove('on');
 $('mgo').onclick=runMove;
 $('mnested').onchange=e=>{withNested=e.target.checked;openMove()};

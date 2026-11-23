@@ -471,7 +471,10 @@ def query(scope=None, q=None, fts=False, archived=False, limit=300, offset=0):
     nm = nested_map(c)
     c.close()
     for r in rows:
-        r["nested"] = len(nested_under(r["reg_path"], nm))
+        under = nested_under(r["reg_path"], nm)
+        r["nested"] = len(under)
+        # so ticking a chat in the UI ticks everything under it, folded or archived too
+        r["nested_ids"] = [p for p, _ in under]
         r["parent_title"], r["parent_here"] = None, False
         if r.get("parent"):
             here = nm["byid"].get((r["bucket"], r["parent"]))
@@ -2989,8 +2992,9 @@ def plan_move(reg_paths: list[str], dest_key: str, mode: str, nested: bool = Fal
     dest = dests[dest_key]
     tree, nested_count = with_nested(reg_paths)
     depth = dict(tree)
-    if nested:
-        reg_paths = [p for p, _ in tree]
+    # tree order either way, so ticked nested chats list under their parent
+    picked = set(reg_paths)
+    reg_paths = [p for p, _ in tree if nested or p in picked]
     steps, skipped = [], []
     for p in reg_paths:
         if not os.path.exists(p):
@@ -3012,7 +3016,7 @@ def plan_move(reg_paths: list[str], dest_key: str, mode: str, nested: bool = Fal
                 "dst": target,
                 "title": title,
                 "overwrite": os.path.exists(target),
-                "depth": depth.get(p, 0) if nested else 0,
+                "depth": depth.get(p, 0),
             }
         )
     return {"dest": dest, "mode": mode, "steps": steps, "skipped": skipped,
