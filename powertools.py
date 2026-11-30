@@ -361,6 +361,9 @@ def build_index(fts: bool = False, progress=None) -> dict:
                     d = json.load(fh)
             except Exception:
                 continue
+            # Not every *.json in a bucket is a chat record (some are lists).
+            if not isinstance(d, dict) or "sessionId" not in d:
+                continue
             c.execute("INSERT OR REPLACE INTO nesting VALUES (?,?,?)",
                       (f, chat_parent(d), mt))
             if fresh:
