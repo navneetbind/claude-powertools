@@ -448,6 +448,13 @@ def email_hints() -> dict:
     return out
 
 
+def fts_quote(q: str) -> str:
+    """Turn free text into a safe FTS5 query: each word becomes a quoted
+    phrase, so ( ) " * : - AND OR NEAR are searched as text, never parsed."""
+    toks = [t.replace('"', '""') for t in q.split()]
+    return " ".join(f'"{t}"' for t in toks) or '""'
+
+
 def query(scope=None, q=None, fts=False, archived=False, limit=300, offset=0):
     c = connect()
     where, args = [], []
@@ -461,7 +468,7 @@ def query(scope=None, q=None, fts=False, archived=False, limit=300, offset=0):
             where.append(
                 "(title LIKE ? OR cli_id IN (SELECT cli_id FROM ft WHERE ft MATCH ?))"
             )
-            args += [f"%{q}%", q]
+            args += [f"%{q}%", fts_quote(q)]
         else:
             where.append("(title LIKE ? OR cwd LIKE ?)")
             args += [f"%{q}%", f"%{q}%"]
@@ -1985,7 +1992,7 @@ def search_snippets(q: str, ids: list, per: int = 2) -> dict:
             "SELECT cli_id, snippet(ft, 1, '<<', '>>', ' … ', 14) AS s "
             "FROM ft WHERE ft MATCH ? AND cli_id IN (%s) LIMIT 400"
             % ",".join("?" * len(ids)),
-            [q] + list(ids),
+            [fts_quote(q)] + list(ids),
         ).fetchall()
         for r in rows:
             out.setdefault(r["cli_id"], [])
