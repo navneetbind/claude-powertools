@@ -228,9 +228,23 @@ Quit Claude fully (Cmd+Q) and reopen before moved chats appear.
 
 ## Account names
 
-Claude stores no email on disk — only account UUIDs. powertools recovers the email
-from any transcript where Claude Code injected it, and otherwise you name accounts
-yourself with `powertools label`. Names live in `~/.claude-powertools/labels.json`.
+The sidebar groups chats by Claude login, with each app that login was used in listed
+under it. Claude only records who is signed in right now, so powertools keeps its own
+list of every account it has been able to name in `~/.claude-powertools/known-accounts.json`.
+An account stays named after the app is signed into another one.
+
+Accounts it cannot name show the email seen most often in their chats, with a
+**Use this name** button. That email is a hint only, since copied chats carry the
+email of the account they came from. You can also name one yourself with the pencil
+or `powertools label <account-uuid> "name"` (kept in `labels.json`).
+
+The account id belongs to the Claude login, not the Mac, so names can be shared:
+
+    powertools names --export names.json     # on the Mac that knows the names
+    powertools names --import names.json     # on the other Mac (--dry to preview)
+
+An imported name never replaces one this Mac saw for itself. The sidebar has the same
+two actions as **Share names…** and **Add names…**.
 
 ## Notes
 

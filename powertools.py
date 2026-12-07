@@ -51,6 +51,7 @@ TRANSCRIPTS = os.path.join(HOME, ".claude", "projects")
 STATE = os.path.join(HOME, ".claude-powertools")
 DB = os.path.join(STATE, "index.db")
 LABELS = os.path.join(STATE, "labels.json")
+KNOWN = os.path.join(STATE, "known-accounts.json")
 BACKUPS = os.path.join(STATE, "backups")
 UNDO = os.path.join(STATE, "undo.json")
 URLFILE = os.path.join(STATE, "url.txt")
@@ -123,6 +124,139 @@ def save_labels(d: dict) -> None:
     os.makedirs(STATE, exist_ok=True)
     with open(LABELS, "w") as fh:
         json.dump(d, fh, indent=2)
+
+
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+KNOWN_FIELDS = ("email", "name", "org", "org_uuid", "plan")
+
+
+def load_known() -> dict:
+    try:
+        with open(KNOWN) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_known(d: dict) -> None:
+    os.makedirs(STATE, exist_ok=True)
+    tmp = KNOWN + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(d, fh, indent=2, sort_keys=True)
+    os.replace(tmp, KNOWN)
+
+
+def remember_accounts(seen: dict) -> dict:
+    """Keep every account this Mac has ever been able to name. Claude only
+    records who is signed in now, so without this an account goes back to
+    "unknown" the moment the app is signed into another one. Returns `seen`
+    with the remembered accounts added."""
+    known = load_known()
+    changed = False
+    for uid, d in seen.items():
+        old = known.get(uid) or {}
+        new = dict(old)
+        for k in KNOWN_FIELDS:
+            if d.get(k):
+                new[k] = d[k]
+        new["origin"] = "seen"
+        new.setdefault("first_seen", datetime.now().strftime("%Y-%m-%d"))
+        if new != old:
+            known[uid] = new
+            changed = True
+    if changed:
+        try:
+            save_known(known)
+        except Exception:
+            pass
+    out = dict(seen)
+    for uid, k in known.items():
+        if uid in out or not k.get("email"):
+            continue
+        src = ("names file from " + k["from"]) if k.get("origin") == "imported" and k.get("from") \
+            else "a names file" if k.get("origin") == "imported" \
+            else "remembered since " + k.get("first_seen", "earlier")
+        out[uid] = {"email": k["email"], "name": k.get("name"), "org": k.get("org"),
+                    "org_uuid": k.get("org_uuid"), "plan": k.get("plan"), "role": None,
+                    "source": src, "remembered": True}
+    return out
+
+
+def names_export(name: str = "") -> dict:
+    """Account id -> who it is, for another Mac. The id comes from the Claude
+    login, not the machine, so the same file names the same accounts anywhere."""
+    account_directory()
+    accounts = {}
+    for uid, k in load_known().items():
+        if k.get("email"):
+            accounts[uid] = {f: k[f] for f in KNOWN_FIELDS if k.get(f)}
+    for uid, label in load_labels().items():
+        if label:
+            accounts.setdefault(uid, {})["label"] = label
+    return {"powertools_names": 1, "from": name or os.uname().nodename,
+            "made": datetime.now().strftime("%Y-%m-%d"), "accounts": accounts}
+
+
+def names_import(path: str, dry: bool = False) -> dict:
+    """Add names from another Mac's file. What this Mac has seen for itself
+    always wins; a file never renames an account that is already named."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception as e:
+        return {"ok": False, "msg": f"could not read that file: {e}"}
+    if not isinstance(data, dict) or data.get("powertools_names") != 1 \
+            or not isinstance(data.get("accounts"), dict):
+        return {"ok": False, "msg": "that is not a PowerTools names file"}
+    src = str(data.get("from") or "")[:80]
+    known, labels = load_known(), load_labels()
+    here = {b["account"] for b in buckets()}
+    added, same, conflicts, bad = [], 0, [], 0
+    for uid, d in data["accounts"].items():
+        if not isinstance(uid, str) or not UUID_RE.match(uid) or not isinstance(d, dict):
+            bad += 1
+            continue
+        email = d.get("email")
+        label = d.get("label")
+        if email is not None and not (isinstance(email, str) and "@" in email and len(email) <= 200):
+            bad += 1
+            continue
+        if label is not None and not (isinstance(label, str) and 0 < len(label) <= 200):
+            label = None
+        did = False
+        if email:
+            old = known.get(uid)
+            if old and old.get("email"):
+                if old["email"].lower() == email.lower():
+                    same += 1
+                else:
+                    conflicts.append({"account": uid, "here": old["email"], "file": email})
+            else:
+                e = {"email": email, "origin": "imported", "from": src,
+                     "first_seen": datetime.now().strftime("%Y-%m-%d")}
+                for f in ("name", "org", "org_uuid", "plan"):
+                    if isinstance(d.get(f), str) and len(d[f]) <= 200:
+                        e[f] = d[f]
+                known[uid] = e
+                did = True
+        if label and not labels.get(uid):
+            labels[uid] = label
+            did = True
+        if did:
+            added.append({"account": uid, "name": label or email, "on_this_mac": uid in here})
+    if not dry and added:
+        save_known(known)
+        save_labels(labels)
+    used = len([a for a in added if a["on_this_mac"]])
+    msg = (f"{len(added)} name(s) added, {used} of them for accounts on this Mac. "
+           f"{same} already known.")
+    if conflicts:
+        msg += f" {len(conflicts)} disagree with what this Mac saw and were left alone."
+    if bad:
+        msg += f" {bad} unreadable entries skipped."
+    return {"ok": True, "from": src, "added": added, "same": same,
+            "conflicts": conflicts, "bad": bad, "dry": dry, "msg": msg}
 
 
 def transcript_for(cli_id: str) -> str | None:
@@ -2025,6 +2159,9 @@ def pick_path(kind: str = "file") -> dict:
     elif kind == "folder":
         script = ('POSIX path of (choose folder with prompt '
                   '"Where should the backup go?")')
+    elif kind == "names":
+        script = ('POSIX path of (choose file with prompt '
+                  '"Pick a PowerTools names file" of type {"public.json", "public.plain-text"})')
     else:
         script = ('POSIX path of (choose file with prompt '
                   '"Pick a Claude PowerTools backup" of type {"public.zip-archive"})')
@@ -2292,7 +2429,7 @@ def account_directory() -> dict:
         })
     for uid, d in desktop_accounts().items():
         out.setdefault(uid, d)
-    return out
+    return remember_accounts(out)
 
 
 # ---------------------------------------------------------------- settings
@@ -3242,6 +3379,15 @@ class Handler(BaseHTTPRequestHandler):
                 capture_output=True, text=True)
             paths = [p for p in (r.stdout or "").split("\n") if p.strip()]
             return self._ok({"ok": r.returncode == 0, "paths": paths})
+        if u.path == "/api/names_export":
+            raw = json.dumps(names_export(), indent=1).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Disposition",
+                             'attachment; filename="claude-account-names.json"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            return self.wfile.write(raw)
         if u.path == "/api/usage.csv":
             raw = usage_csv(int(qs.get("days", ["30"])[0])).encode()
             self.send_response(200)
@@ -3380,6 +3526,8 @@ class Handler(BaseHTTPRequestHandler):
             labels[payload["uuid"]] = payload["label"]
             save_labels(labels)
             return self._ok({"ok": True})
+        if u.path == "/api/names_import":
+            return self._ok(names_import(payload.get("file", ""), dry=bool(payload.get("dry"))))
         if u.path == "/api/reset":
             save_reset(payload.get("account", ""), payload.get("weekday", 3), payload.get("hhmm", "22:30"))
             return self._ok({"ok": True})
@@ -3588,6 +3736,11 @@ def main():
     lb.add_argument("uuid")
     lb.add_argument("name")
 
+    nm = sub.add_parser("names", help="account names this Mac knows; share them with another Mac")
+    nm.add_argument("--export", metavar="FILE", help="write the names to FILE")
+    nm.add_argument("--import", dest="import_", metavar="FILE", help="add names from FILE")
+    nm.add_argument("--dry", action="store_true", help="with --import: show what would be added")
+
     m = sub.add_parser("move", help="copy or move chats between accounts")
     m.add_argument("--from", dest="src", required=True, help="source bucket key")
     m.add_argument("--to", dest="dst", required=True, help="destination bucket key")
@@ -3674,19 +3827,44 @@ def main():
         return fmt_rows(query(q=a.text, fts=a.fts, limit=a.limit))
 
     if cmd == "accounts":
-        inst = None
+        groups = {}
         for b in named_buckets():
-            if b["instance"] != inst:
-                inst = b["instance"]
-                print(f"\n{inst}")
-            name = b["label"] or "(unknown account)"
-            tag = {True: "signed in", False: "old login"}.get(b["current"], "")
-            if b["dupe"]:
-                tag += " · same name as another account"
-            if b["hint"]:
-                tag += f" · seen in chats: {b['hint']}"
-            print(f"  {b['count']:>4}  {name:<28} {tag:<12} {b['key']}")
+            groups.setdefault(b["account"], []).append(b)
+        for acct, bs in groups.items():
+            b0 = bs[0]
+            head = b0["label"] or f"(unknown account {acct[:8]})"
+            if b0["dupe"]:
+                head += " · same name as another account"
+            if b0["hint"]:
+                head += f" · seen in chats: {b0['hint']}"
+            print(f"\n{head}")
+            for b in bs:
+                tag = {True: "signed in", False: "old login"}.get(b["current"], "")
+                print(f"  {b['count']:>4}  {b['instance']:<28} {tag:<12} {b['key']}")
         print("\nname one with:  powertools label <account-uuid> \"my work account\"")
+        print("share names:    powertools names --export names.json   (then --import on the other Mac)")
+        return
+
+    if cmd == "names":
+        if a.export:
+            d = names_export()
+            with open(a.export, "w", encoding="utf-8") as fh:
+                json.dump(d, fh, indent=1)
+            return print(f"{len(d['accounts'])} account name(s) written to {a.export}")
+        if a.import_:
+            r = names_import(a.import_, dry=a.dry)
+            print(("would do: " if a.dry and r.get("ok") else "") + r["msg"])
+            for x in r.get("added", []):
+                print(f"  + {x['account'][:8]}…  {x['name']}" + ("" if x["on_this_mac"] else "  (no chats on this Mac)"))
+            for x in r.get("conflicts", []):
+                print(f"  ! {x['account'][:8]}…  this Mac: {x['here']}   file: {x['file']}")
+            return
+        account_directory()
+        known, labels = load_known(), load_labels()
+        for uid in sorted(set(known) | set(labels), key=lambda u: (known.get(u, {}).get("email") or labels.get(u) or "")):
+            k = known.get(uid, {})
+            how = {"seen": "seen on this Mac", "imported": "from a names file"}.get(k.get("origin"), "named by hand")
+            print(f"  {uid[:8]}…  {(labels.get(uid) or k.get('email') or ''):<34} {how}")
         return
 
     if cmd == "label":

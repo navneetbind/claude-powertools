@@ -27,6 +27,16 @@ h1{font-size:15px;margin:0 0 3px;letter-spacing:-.01em}
 .kv dt{color:var(--dim)}
 .kv dd{margin:0;font-family:ui-monospace,Menlo,monospace;font-size:12px;word-break:break-all}
 .inst{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 6px}
+.who{margin:16px 0 6px;font-size:12.5px;font-weight:600;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.who .wn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:0 1 auto}
+.who .wc{margin-left:auto;color:var(--dim);font-weight:400;font-size:11.5px}
+.who .acts{display:flex;gap:4px;opacity:.55}
+.who:hover .acts{opacity:1}
+.who.unk .wn{color:var(--dim);font-weight:500}
+.whint{font-size:11.5px;color:var(--dim);margin:-2px 0 7px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.whint button{padding:2px 8px;font-size:11.5px;border-radius:6px}
+.namesrow{display:flex;gap:6px;margin-top:14px}
+.namesrow button{flex:1;padding:5px 6px;font-size:11.5px;color:var(--dim)}
 header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:9px;align-items:center;flex-wrap:wrap;flex:0 0 auto}
 input[type=search],input[type=text]{padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font-size:13px}
 #q{flex:1;min-width:170px}
@@ -364,36 +374,79 @@ const family=r=>[r.reg_path,...(r.nested_ids||[])];
 function bucketName(b){return b.label||('Unknown account '+short(b.account))}
 function bucketTags(b){return (b.current===false?'<span class="badge" title="This app is signed into a different account now">old login</span>':'')+
   (b.dupe?'<span class="badge" title="Another account shows the same name">same name</span>':'')}
+function personGroups(){
+  // one group per Claude login, however many apps it is signed into
+  const by=new Map();
+  for(const b of tree){if(!by.has(b.account))by.set(b.account,[]);by.get(b.account).push(b)}
+  const gs=[...by.entries()].map(([account,bs])=>({account,bs,label:bs[0].label,hint:bs[0].hint,dupe:bs[0].dupe,who:bs[0].who,
+    count:bs.reduce((n,b)=>n+b.count,0),live:bs.some(b=>b.current)}));
+  const rank=g=>(g.label?0:2)+(g.live?0:1);
+  return gs.sort((a,b)=>rank(a)-rank(b)||b.count-a.count);
+}
+function nameAccount(account,label){
+  return api('/api/label',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({uuid:account,label})}).then(boot);
+}
 function drawTree(){
-  const el=$('tree');let h='',inst=null,tot=0;
-  for(const b of tree){
-    tot+=b.count;
-    if(b.instance!==inst){inst=b.instance;h+=`<div class="inst">${esc(inst)}</div>`}
-    h+=`<div class="b${scope===b.key?' on':''}" data-k="${esc(b.key)}" data-a="${esc(b.account)}">
-      <div class="t"><span class="nm">${esc(bucketName(b))}</span>${bucketTags(b)}
+  const el=$('tree');let h='',tot=0;
+  for(const g of personGroups()){
+    tot+=g.count;
+    const orgs=new Set(g.bs.map(b=>b.org)),multi=g.bs.length>1;
+    h+=`<div class="who${g.label?'':' unk'}" data-a="${esc(g.account)}">
+      <span class="wn" title="${esc(g.label||g.account)}">${esc(g.label||('Unknown account '+short(g.account)))}</span>
+      ${g.dupe?'<span class="badge" title="Another account shows the same name">same name</span>':''}
+      <span class="acts"><button class="ico" data-act="rename" title="Rename this account">✎</button></span>
+      ${multi?`<span class="wc">${g.count}</span>`:''}</div>`;
+    if(!g.label&&g.hint)h+=`<div class="whint" data-a="${esc(g.account)}"><span>seen in its chats: ${esc(g.hint)}</span><button data-act="usehint" title="Name this account ${esc(g.hint)}">Use this name</button></div>`;
+    for(const b of g.bs){
+      const org=orgs.size>1?(' · org '+((b.who&&b.who.org_uuid===b.org&&b.who.org)?esc(b.who.org):short(b.org))):'';
+      h+=`<div class="b${scope===b.key?' on':''}" data-k="${esc(b.key)}" data-a="${esc(b.account)}">
+      <div class="t"><span class="nm">${esc(b.instance)}</span>${b.current===false?'<span class="badge" title="This app is signed into a different account now">old login</span>':''}
         <span class="acts">
           <button class="ico" data-act="info" title="Details and copy">i</button>
-          <button class="ico" data-act="rename" title="Rename">✎</button>
         </span><span class="cnt">${b.count}</span></div>
-      <div class="s">${b.current?'signed in · ':''}${short(b.account)} · org ${short(b.org)}${b.hint?' · seen in chats: '+esc(b.hint):''}</div></div>`;
+      <div class="s">${b.current?'signed in · ':''}${short(b.account)}${org}</div></div>`;
+    }
   }
-  el.innerHTML=`<div class="b${scope?'':' on'}" data-k=""><div class="t"><span class="nm">All chats</span><span class="cnt">${tot}</span></div></div>`+h;
+  el.innerHTML=`<div class="b${scope?'':' on'}" data-k=""><div class="t"><span class="nm">All chats</span><span class="cnt">${tot}</span></div></div>`+h+
+    `<div class="namesrow"><button id="nmexp" title="Save the account names this Mac knows, to use on another Mac">Share names…</button><button id="nmimp" title="Add account names from another Mac's file">Add names…</button></div>`;
+  const renameFor=account=>{
+    const b=tree.find(x=>x.account===account);
+    const v=prompt('Name this account',b.label||b.hint||'');
+    if(v!==null)nameAccount(account,v);
+  };
+  el.querySelectorAll('.who,.whint').forEach(n=>{
+    n.onclick=e=>{
+      const act=e.target.dataset&&e.target.dataset.act;
+      if(act==='rename')renameFor(n.dataset.a);
+      if(act==='usehint'){const b=tree.find(x=>x.account===n.dataset.a);if(b&&b.hint)nameAccount(b.account,b.hint)}
+    };
+  });
   el.querySelectorAll('.b').forEach(n=>{
     n.onclick=e=>{
       const act=e.target.dataset&&e.target.dataset.act;
       if(act){
         e.stopPropagation();
-        const b=tree.find(x=>x.key===n.dataset.k);
-        if(act==='rename'){
-          const v=prompt('Name this account',b.label||'');
-          if(v!==null)api('/api/label',{method:'POST',headers:{'content-type':'application/json'},
-            body:JSON.stringify({uuid:b.account,label:v})}).then(boot);
-        } else showInfo(b);
+        showInfo(tree.find(x=>x.key===n.dataset.k));
         return;
       }
       scope=n.dataset.k||null;sel.clear();drawTree();load();
     };
   });
+  $('nmexp').onclick=()=>{location.href='/api/names_export?t='+T};
+  $('nmimp').onclick=async()=>{
+    const p=await api('/api/pick?kind=names');
+    if(!p.ok)return;
+    const body=dry=>({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({file:p.path,dry})});
+    const d=await api('/api/names_import',body(true));
+    if(!d.ok)return alert(d.msg);
+    if(!d.added.length)return alert(d.msg);
+    const lines=d.added.slice(0,15).map(a=>'  '+short(a.account)+'  '+a.name+(a.on_this_mac?'':'  (no chats on this Mac)')).join('\n');
+    if(!confirm('Add these names'+(d.from?' from '+d.from:'')+'?\n\n'+lines+(d.added.length>15?'\n  …and '+(d.added.length-15)+' more':'')+
+      (d.conflicts.length?'\n\n'+d.conflicts.length+' disagree with what this Mac saw and will be left alone.':'')))return;
+    const r=await api('/api/names_import',body(false));
+    alert(r.msg);boot();
+  };
   $('dest').innerHTML=tree.map(b=>`<option value="${esc(b.key)}">→ ${esc(bucketName(b))} · ${esc(b.instance)}${b.current===false?' (old login)':''}</option>`).join('');
 }
 
@@ -1642,6 +1695,7 @@ function showInfo(b){
   $('fibody').innerHTML=`
     <dl class="kv">
       <dt>Email</dt><dd>${b.who?esc(b.who.email):(email?esc(email):'not known to this Mac')}</dd>
+      ${b.who&&b.who.source?`<dt>Known from</dt><dd>${esc(b.who.remembered?b.who.source:'this Mac, signed in')}</dd>`:''}
       ${b.who&&b.who.name?`<dt>Name</dt><dd>${esc(b.who.name)}</dd>`:''}
       ${b.who&&b.who.plan?`<dt>Plan</dt><dd>${esc(b.who.plan)}</dd>`:''}
       <dt>Account id</dt><dd>${esc(b.account)}</dd>
