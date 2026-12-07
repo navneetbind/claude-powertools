@@ -3709,7 +3709,31 @@ def _write_private(path: str, text: str) -> None:
     os.chmod(path, 0o600)
 
 
+def running_here(port: int) -> str | None:
+    """The link of the PowerTools already serving on this port, if that is
+    what is listening there."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3) as r:
+            if "<title>Claude PowerTools" not in r.read(4096).decode("utf-8", "ignore"):
+                return None
+        with open(URLFILE) as fh:
+            url = fh.read().strip()
+        return url if urlparse(url).port == port else f"http://127.0.0.1:{port}/"
+    except Exception:
+        return None
+
+
 def serve(port: int, open_browser: bool = True):
+    if port_busy(port):
+        url = running_here(port)
+        if not url:
+            sys.exit(f"Port {port} is in use by another program. "
+                     f"Pick another one:  powertools serve --port {port + 1}")
+        print(f"Claude PowerTools is already running → {url}")
+        if open_browser:
+            webbrowser.open(url)
+        return
     print("indexing…", flush=True)
     st = build_index()
     print(f"  {st['total']} chats ({st['updated']} updated)", flush=True)
@@ -3732,7 +3756,11 @@ def serve(port: int, open_browser: bool = True):
         pass
     Handler.token = secrets.token_urlsafe(24)
     Handler.port = port
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        sys.exit(f"Could not start on port {port}: {e.strerror or e}. "
+                 f"Try:  powertools serve --port {port + 1}")
     url = f"http://127.0.0.1:{port}/?t={Handler.token}"
     _write_private(URLFILE, url)
     print(f"\nClaude PowerTools → {url}\n(localhost only; the link signs this browser in and is "
@@ -3966,7 +3994,7 @@ def main():
         st = pt_update_status()
         print(f"Claude PowerTools {VERSION}")
         if st["update_available"]:
-            print(f"{st['latest']} is out: brew update && brew upgrade claude-powertools")
+            print(f"{st['latest']} is out: brew update && brew upgrade --cask claude-powertools")
         elif st["latest"]:
             print("up to date")
         return

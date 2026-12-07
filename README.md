@@ -14,7 +14,7 @@ ships with macOS.
     brew install --cask navneetbind/tap/claude-powertools
     powertools open
 
-Upgrade with `brew update && brew upgrade claude-powertools`. Remove with
+Upgrade with `brew update && brew upgrade --cask claude-powertools`. Remove with
 `brew uninstall --cask claude-powertools` (your data in `~/.claude-powertools` —
 index, account names, reset times, transfer backups — is kept; delete that folder
 to remove it too).

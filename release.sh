@@ -75,4 +75,4 @@ else
   echo "  [dry] edit version/url/sha256 in $TAP/Formula and $TAP/Casks, commit, push"
 fi
 echo
-echo "Done. People update with:  brew update && brew upgrade claude-powertools"
+echo "Done. People update with:  brew update && brew upgrade --cask claude-powertools"
