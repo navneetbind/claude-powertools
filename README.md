@@ -190,8 +190,7 @@ The Claude app's limits panel shows the whole account's percentage and Anthropic
 does not publish the token size of 100%, so "my share of the meter" cannot be
 computed. What can: each person exports from their own Mac at the end of the
 week, one person combines the files, and the share column is each person's
-slice of the total. The `?t=` in the URL is a random per-launch token that
-guards the local API. It is not an account id.
+slice of the total.
 
 ## What Claude remembers
 
@@ -250,7 +249,10 @@ two actions as **Share names…** and **Add names…**.
 
 - Full-text search needs `powertools index --fts` once (~8s, ~80MB db). Incremental after.
 - Transcripts with no desktop registration (terminal-only sessions) are not listed.
-- Server binds 127.0.0.1 and requires the token in the URL it prints.
+- Server binds 127.0.0.1. The link it prints carries a launch key that signs that
+  browser in with a cookie and then drops out of the address bar; the key is replaced
+  on every start. After that, plain `http://127.0.0.1:7788/` works in the same browser.
+  Requests from any other web page are refused.
 
 ## Move to another Mac
 

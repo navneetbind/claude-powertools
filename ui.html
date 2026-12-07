@@ -349,13 +349,12 @@ tr.kid .ttl{font-weight:500}
 <div id="toast"><span id="tmsg"></span><button id="tundo">Undo</button><button id="tx">Dismiss</button></div>
 
 <script>
-const T=new URLSearchParams(location.search).get('t');
 function dead(title,body){
   document.body.innerHTML='<div style="padding:40px;max-width:560px;font:15px/1.6 system-ui"><h2 style="margin:0 0 8px">'+title+'</h2>'+body+
     '<div style="margin-top:16px"><button onclick="location.reload()" style="padding:8px 14px;font-size:14px">Try again</button></div></div>';
 }
-const api=(p,o={})=>fetch(p+(p.includes('?')?'&':'?')+'t='+T,o).then(r=>{
-  if(r.status===403){dead('This link has expired','PowerTools was restarted with a new key. Open it again from <b>Claude PowerTools.app</b> or run <code>powertools</code> in a terminal, and use the link it prints.');throw new Error('stale token')}
+const api=(p,o={})=>fetch(p,o).then(r=>{
+  if(r.status===403){dead('This browser is not signed in','PowerTools only answers a browser that opened it through its own link. Open it again from <b>Claude PowerTools.app</b> or run <code>powertools</code> in a terminal, and use the link it prints.');throw new Error('stale token')}
   if(!r.ok){dead('Something went wrong on the server','It answered '+r.status+' for <code>'+p.split('?')[0]+'</code>. Run <code>powertools</code> in a terminal to see the error.');throw new Error('http '+r.status)}
   return r.json()}).catch(e=>{
   if(!/stale token|^http /.test(String(e.message)))dead('PowerTools is not running','The page could not reach it. Start it from <b>Claude PowerTools.app</b> or run <code>powertools</code> in a terminal, then try again.');
@@ -433,7 +432,7 @@ function drawTree(){
       scope=n.dataset.k||null;sel.clear();drawTree();load();
     };
   });
-  $('nmexp').onclick=()=>{location.href='/api/names_export?t='+T};
+  $('nmexp').onclick=()=>{location.href='/api/names_export'};
   $('nmimp').onclick=async()=>{
     const p=await api('/api/pick?kind=names');
     if(!p.ok)return;
@@ -643,7 +642,7 @@ function blockHtml(b){
   if(b.kind==='text')  return `<div class="prose">${hl(md(esc(b.text)))}</div>`;
   if(b.kind==='image') return `<img class="shot" alt="screenshot in this chat"
       title="click to open full size"
-      src="/api/image?id=${encodeURIComponent(cur.cli_id)}&n=${b.idx}&t=${T}">`;
+      src="/api/image?id=${encodeURIComponent(cur.cli_id)}&n=${b.idx}">`;
   if(b.kind==='thinking')
     return `<details class="step"><summary><span class="stepname">thinking</span></summary><pre>${hl(esc(b.text))}</pre></details>`;
   if(b.kind==='tool')
@@ -971,7 +970,7 @@ async function loadWeeks(){
   $('useExport').onclick=async()=>{
     const name=prompt('Your name, as it should appear in the combined table:',localStorage.getItem('pt_name')||'');
     if(name===null)return; localStorage.setItem('pt_name',name);
-    window.open(`/api/usage_export?name=${encodeURIComponent(name)}&scope=${encodeURIComponent(bar.scope)}&t=${T}`,'_blank');
+    window.open(`/api/usage_export?name=${encodeURIComponent(name)}&scope=${encodeURIComponent(bar.scope)}`,'_blank');
   };
 }
 
@@ -1268,7 +1267,7 @@ $('usebtn').onclick=()=>{$('ovuse').classList.add('on');loadUsage()};
 $('useClose').onclick=()=>$('ovuse').classList.remove('on');
 $('useDays').onchange=loadUsage;
 $('useView').onchange=loadUsage;
-$('useCsv').onclick=()=>window.open(`/api/usage.csv?days=${$('useDays').value}&t=${T}`,'_blank');
+$('useCsv').onclick=()=>window.open(`/api/usage.csv?days=${$('useDays').value}`,'_blank');
 
 /* ---------- settings ---------- */
 async function loadSettings(){
@@ -1858,8 +1857,8 @@ $('icreate').onclick=async()=>{
 };
 
 /* ---------- export + resume ---------- */
-$('rexport').onclick=()=>window.open(`/api/export?id=${encodeURIComponent(cur.cli_id)}&t=${T}`,'_blank');
-$('rhtml').onclick=()=>window.open(`/api/export?id=${encodeURIComponent(cur.cli_id)}&fmt=html&t=${T}`,'_blank');
+$('rexport').onclick=()=>window.open(`/api/export?id=${encodeURIComponent(cur.cli_id)}`,'_blank');
+$('rhtml').onclick=()=>window.open(`/api/export?id=${encodeURIComponent(cur.cli_id)}&fmt=html`,'_blank');
 $('rresume').onclick=()=>{
   const cmd=`cd ${JSON.stringify(cur.cwd||'.')} && claude --resume ${cur.cli_id}`;
   navigator.clipboard.writeText(cmd);

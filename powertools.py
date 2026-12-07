@@ -3309,7 +3309,9 @@ def bundle(out: str) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
-    token = ""
+    token = ""    # launch key: new on every start, only good for getting the cookie
+    secret = ""   # what the cookie holds; kept across restarts so open tabs keep working
+    port = 0
 
     def log_message(self, *a):
         pass
@@ -3325,16 +3327,62 @@ class Handler(BaseHTTPRequestHandler):
     def _ok(self, obj):
         self._send(200, json.dumps(obj))
 
-    def _auth(self, qs) -> bool:
-        return secrets.compare_digest(qs.get("t", [""])[0], self.token)
+    def _cookie_name(self) -> str:
+        # browsers share cookies across every port on 127.0.0.1, so the port is
+        # in the name to keep two PowerTools servers from overwriting each other
+        return f"pt_{self.port}"
+
+    def _host_ok(self) -> bool:
+        """Only answer when addressed as this server. A page on another site
+        that points its own hostname at 127.0.0.1 arrives with that hostname."""
+        return (self.headers.get("Host") or "") in (f"127.0.0.1:{self.port}", f"localhost:{self.port}")
+
+    def _from_here(self, need_origin: bool) -> bool:
+        """Was this request made by the PowerTools page itself (or typed into
+        the address bar), rather than by some other page open in the browser?"""
+        host = self.headers.get("Host") or ""
+        origin = self.headers.get("Origin")
+        if origin is not None or need_origin:
+            if origin != "http://" + host:
+                return False
+        site = self.headers.get("Sec-Fetch-Site")
+        return site in (None, "same-origin", "none")
+
+    def _auth(self, write: bool = False) -> bool:
+        if not self._host_ok() or not self._from_here(need_origin=write):
+            return False
+        want = self._cookie_name() + "="
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            part = part.strip()
+            if part.startswith(want):
+                return secrets.compare_digest(part[len(want):], self.secret)
+        return False
+
+    def _sign_in(self):
+        """The link PowerTools prints carries a launch key. Trade it for a
+        cookie and send the browser to the plain address, so the key never
+        stays in the address bar or the history."""
+        self.send_response(302)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", f"{self._cookie_name()}={self.secret}; Path=/; "
+                                       "HttpOnly; SameSite=Strict; Max-Age=31536000")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
         if u.path == "/":
+            if not self._host_ok():
+                return self._send(403, "wrong address", "text/plain")
+            key = qs.get("t", [""])[0]
+            if key and secrets.compare_digest(key, self.token):
+                return self._sign_in()
             return self._send(200, page(), "text/html; charset=utf-8")
-        if not self._auth(qs):
-            return self._send(403, json.dumps({"error": "bad token"}))
+        if not self._auth():
+            return self._send(403, json.dumps({"error": "not signed in"}))
         if u.path == "/api/tree":
             return self._ok({"buckets": named_buckets()})
         if u.path == "/api/usage":
@@ -3513,8 +3561,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
-        if not self._auth(qs):
-            return self._send(403, json.dumps({"error": "bad token"}))
+        if not self._auth(write=True):
+            return self._send(403, json.dumps({"error": "not signed in"}))
         n = int(self.headers.get("Content-Length") or 0)
         payload = json.loads(self.rfile.read(n) or b"{}") if n else {}
         if u.path == "/api/reindex":
@@ -3653,6 +3701,14 @@ def open_ui(port: int) -> str:
     return "server did not come up; see " + log
 
 
+def _write_private(path: str, text: str) -> None:
+    os.makedirs(STATE, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.chmod(path, 0o600)
+
+
 def serve(port: int, open_browser: bool = True):
     print("indexing…", flush=True)
     st = build_index()
@@ -3661,22 +3717,26 @@ def serve(port: int, open_browser: bool = True):
     names = sorted({d["email"] for d in account_directory().values()})
     print(f"  {len(names)} account(s): " + ", ".join(names), flush=True)
     os.makedirs(STATE, exist_ok=True)
-    tokfile = os.path.join(STATE, "token")
+    keyfile = os.path.join(STATE, "session-key")
     try:
-        with open(tokfile) as fh:
-            Handler.token = fh.read().strip()
-        assert len(Handler.token) >= 16
+        with open(keyfile) as fh:
+            Handler.secret = fh.read().strip()
+        assert len(Handler.secret) >= 32
     except Exception:
-        Handler.token = secrets.token_urlsafe(16)
-        with open(tokfile, "w") as fh:
-            fh.write(Handler.token)
-        os.chmod(tokfile, 0o600)
+        Handler.secret = secrets.token_urlsafe(32)
+        _write_private(keyfile, Handler.secret)
+    # builds before 1.0.10 kept one fixed key here and put it in every link
+    try:
+        os.remove(os.path.join(STATE, "token"))
+    except OSError:
+        pass
+    Handler.token = secrets.token_urlsafe(24)
+    Handler.port = port
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/?t={Handler.token}"
-    os.makedirs(STATE, exist_ok=True)
-    with open(URLFILE, "w") as fh:
-        fh.write(url)
-    print(f"\nClaude PowerTools → {url}\n(localhost only, token required, Ctrl+C to stop)\n")
+    _write_private(URLFILE, url)
+    print(f"\nClaude PowerTools → {url}\n(localhost only; the link signs this browser in and is "
+          f"replaced on the next start, Ctrl+C to stop)\n")
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:
